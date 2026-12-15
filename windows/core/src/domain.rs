@@ -13,10 +13,13 @@ pub fn site(host: &str) -> String {
 
 /// True when `host` is `parent` or a subdomain of it.
 pub fn within(host: &str, parent: &str) -> bool {
-    let host = host.trim_end_matches('.');
-    host.len() >= parent.len()
-        && host[host.len() - parent.len()..].eq_ignore_ascii_case(parent)
-        && (host.len() == parent.len() || host.as_bytes()[host.len() - parent.len() - 1] == b'.')
+    // Compared as bytes so a non-ASCII host can never be split inside a
+    // multi-byte character.
+    let (host, parent) = (host.trim_end_matches('.').as_bytes(), parent.as_bytes());
+    let Some(start) = host.len().checked_sub(parent.len()) else {
+        return false;
+    };
+    host[start..].eq_ignore_ascii_case(parent) && (start == 0 || host[start - 1] == b'.')
 }
 
 pub fn same_site(a: &str, b: &str) -> bool {
@@ -51,6 +54,16 @@ mod tests {
         assert!(within("A.Example.com", "example.com"));
         assert!(!within("badexample.com", "example.com"));
         assert!(!within("example.com", "ads.example.com"));
+        assert!(within("ads.example.com.", "example.com"));
+    }
+
+    #[test]
+    fn within_non_ascii() {
+        // The cut would fall inside "ü"; slicing the str used to panic here.
+        assert!(!within("bü", "x"));
+        assert!(!within("bücher.de", "cher.de"));
+        assert!(within("shop.bücher.de", "bücher.de"));
+        assert!(!within("ü", "longer.example"));
     }
 
     #[test]
