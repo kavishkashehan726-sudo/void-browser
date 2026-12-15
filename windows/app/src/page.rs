@@ -176,10 +176,13 @@ fn attach(app: &mut App, id: u32, res: Result<ICoreWebView2Controller>) {
             return;
         }
     };
-    let Some(env) = app.env.clone() else { return };
-    let Some(tab) = app.tab_mut(id) else {
+    let env = app.env.clone();
+    let Some((env, tab)) = env.zip(app.tab_mut(id)) else {
         unsafe {
             let _ = ctl.Close();
+        }
+        if let Some(t) = app.tab_mut(id) {
+            t.creating = false;
         }
         return;
     };
@@ -187,7 +190,15 @@ fn attach(app: &mut App, id: u32, res: Result<ICoreWebView2Controller>) {
     let wv = match unsafe { ctl.CoreWebView2() } {
         Ok(w) => w,
         Err(e) => {
-            log!("CoreWebView2 failed: {e}");
+            log!("CoreWebView2 failed for tab {id}: {e}");
+            // Close the half-made view and leave the tab cold, so the next
+            // `wake` (selecting the tab) tries again from scratch.
+            unsafe {
+                let _ = ctl.Close();
+            }
+            tab.life = Life::Cold;
+            app.sync_pages_visible();
+            app::touch();
             return;
         }
     };
