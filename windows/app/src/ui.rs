@@ -184,7 +184,7 @@ fn configure(
         ctl.add_AcceleratorKeyPressed(
             &AcceleratorKeyPressedEventHandler::create(Box::new(|_, args| {
                 let Some(args) = args else { return Ok(()) };
-                page::on_accelerator(&args)
+                page::on_accelerator(&args, false)
             })),
             &mut token,
         )?;

@@ -246,7 +246,8 @@ pub enum Cmd {
 }
 
 /// Default key map (section 7 of the docs). Decided synchronously in the
-/// accelerator handler so the page never sees our keys.
+/// accelerator handler so the page never sees our keys, except
+/// `editor_key`s while a page's text field has focus.
 pub fn keymap(vk: u32, key_down: bool) -> Option<Cmd> {
     if !key_down {
         return None;
@@ -305,6 +306,16 @@ pub fn keymap(vk: u32, key_down: bool) -> Option<Cmd> {
         _ => return None,
     };
     Some(cmd)
+}
+
+/// Shortcuts that web editors use themselves: bold (Ctrl+B), replace
+/// (Ctrl+H), justify (Ctrl+J) and insert link (Ctrl+K). While a page's text
+/// field has focus they go to the page instead.
+pub fn editor_key(cmd: Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Fold | Cmd::History | Cmd::Downloads | Cmd::Palette
+    )
 }
 
 pub struct Smoke {

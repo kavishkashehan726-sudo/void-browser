@@ -72,6 +72,8 @@ The exe is not code-signed yet, so SmartScreen may show a warning the first time
 | Settings | `Ctrl+,` |
 | DevTools | `F12` |
 
+While you type in a text field on a page, `Ctrl+B`, `Ctrl+H`, `Ctrl+J` and `Ctrl+K` go to the page, so web editors keep bold, replace and link. Click outside the field to use them in Void.
+
 ## Build
 
 You need Rust (stable, MSVC toolchain) on Windows.

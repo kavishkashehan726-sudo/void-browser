@@ -52,6 +52,8 @@ pub struct Net {
     pub blocked: u32,
     /// (https target, original http URL) while an HTTPS-first upgrade loads.
     pub upgraded: Option<(String, String)>,
+    /// Focus is in an editable field of the page, reported by the page script.
+    pub editing: bool,
 }
 
 pub struct Tab {
@@ -131,8 +133,11 @@ fn page_script(gpc: bool) -> String {
     } else {
         ""
     };
+    // `edit` reports whether focus is in a text field, so editor shortcuts
+    // such as Ctrl+B reach the page there (see `app::editor_key`). An iframe
+    // counts, since its contents cannot be seen from the top document.
     format!(
-        "(()=>{{{gpc}if(window.top!==window||!window.chrome||!chrome.webview)return;let q=false,last=-1;const send=()=>{{q=false;const el=document.scrollingElement||document.documentElement;if(!el)return;const max=el.scrollHeight-innerHeight;const r=max>0?Math.min(1,Math.max(0,scrollY/max)):0;if(Math.abs(r-last)<0.002)return;last=r;chrome.webview.postMessage({{t:'scroll',r}})}};addEventListener('scroll',()=>{{if(!q){{q=true;requestAnimationFrame(send)}}}},{{passive:true}});addEventListener('load',send)}})()"
+        "(()=>{{{gpc}if(window.top!==window||!window.chrome||!chrome.webview)return;let E=false;const ed=()=>{{const a=document.activeElement;const e=!!a&&(a.isContentEditable||a.tagName==='TEXTAREA'||a.tagName==='IFRAME'||(a.tagName==='INPUT'&&!/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(a.type)));if(e!==E){{E=e;chrome.webview.postMessage({{t:'edit',e}})}}}};addEventListener('focusin',ed,true);addEventListener('focusout',()=>setTimeout(ed),true);let q=false,last=-1;const send=()=>{{q=false;const el=document.scrollingElement||document.documentElement;if(!el)return;const max=el.scrollHeight-innerHeight;const r=max>0?Math.min(1,Math.max(0,scrollY/max)):0;if(Math.abs(r-last)<0.002)return;last=r;chrome.webview.postMessage({{t:'scroll',r}})}};addEventListener('scroll',()=>{{if(!q){{q=true;requestAnimationFrame(send)}}}},{{passive:true}});addEventListener('load',send)}})()"
     )
 }
 
@@ -452,10 +457,12 @@ fn configure(
 
         let mut token = 0i64;
 
+        let n = net.clone();
         ctl.add_AcceleratorKeyPressed(
-            &AcceleratorKeyPressedEventHandler::create(Box::new(|_, args| {
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
-                on_accelerator(&args)
+                let editing = n.borrow().editing;
+                on_accelerator(&args, editing)
             })),
             &mut token,
         )?;
@@ -514,6 +521,7 @@ fn configure(
                     }
                     n.top = host;
                     n.blocked = 0;
+                    n.editing = false;
                 }
                 if gpc && let Ok(h) = args.RequestHeaders() {
                     let _ = h.SetHeader(w!("Sec-GPC"), w!("1"));
@@ -733,6 +741,7 @@ fn configure(
             &mut token,
         )?;
 
+        let n = net.clone();
         wv.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -743,6 +752,10 @@ fn configure(
                 if v["t"] == "vault" {
                     let source = web::take(|p| args.Source(p));
                     app::run(move |app| passwords::on_page(app, id, &source, v));
+                    return Ok(());
+                }
+                if v["t"] == "edit" {
+                    n.borrow_mut().editing = v["e"].as_bool().unwrap_or(false);
                     return Ok(());
                 }
                 if v["t"] == "scroll" {
@@ -891,7 +904,11 @@ fn favicon_store(bytes: Vec<u8>) -> String {
     hash
 }
 
-pub fn on_accelerator(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Result<()> {
+/// `editing`: focus is in a page's text field, where editor keys go to the page.
+pub fn on_accelerator(
+    args: &ICoreWebView2AcceleratorKeyPressedEventArgs,
+    editing: bool,
+) -> Result<()> {
     let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
     let mut vk = 0u32;
     unsafe {
@@ -900,7 +917,7 @@ pub fn on_accelerator(args: &ICoreWebView2AcceleratorKeyPressedEventArgs) -> Res
     }
     let down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
         || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
-    if let Some(cmd) = app::keymap(vk, down) {
+    if let Some(cmd) = app::keymap(vk, down).filter(|&c| !(editing && app::editor_key(c))) {
         unsafe {
             args.SetHandled(true)?;
         }
