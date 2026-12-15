@@ -234,7 +234,13 @@ pub fn bitwarden_matches(uri: &str, rule: Option<u64>, page: &str) -> bool {
     let Ok(page_url) = Url::parse(page) else {
         return false;
     };
-    let saved = Url::parse(uri.trim()).or_else(|_| Url::parse(&format!("http://{}", uri.trim())));
+    let uri = uri.trim();
+    // Bitwarden saves bare hosts such as `example.com`. They are read as
+    // http, but carry no real scheme or port to compare.
+    let (saved, bare) = match Url::parse(uri) {
+        Ok(u) if u.host_str().is_some() => (Ok(u), false),
+        _ => (Url::parse(&format!("http://{uri}")), true),
+    };
     match rule {
         None | Some(0) => {
             let (Ok(saved), Some(host)) = (saved, page_url.host_str()) else {
@@ -243,11 +249,16 @@ pub fn bitwarden_matches(uri: &str, rule: Option<u64>, page: &str) -> bool {
             saved.host_str().is_some_and(|h| domain::same_site(h, host))
         }
         Some(1) => saved.is_ok_and(|s| {
-            s.host_str() == page_url.host_str()
-                && s.port_or_known_default() == page_url.port_or_known_default()
+            let port = if bare {
+                s.port()
+                    .is_none_or(|p| Some(p) == page_url.port_or_known_default())
+            } else {
+                s.port_or_known_default() == page_url.port_or_known_default()
+            };
+            s.host_str() == page_url.host_str() && port
         }),
-        Some(2) => page_url.as_str().starts_with(uri.trim()),
-        Some(3) => page_url.as_str() == uri.trim(),
+        Some(2) => page_url.as_str().starts_with(uri),
+        Some(3) => page_url.as_str() == uri,
         _ => false,
     }
 }
@@ -416,6 +427,12 @@ mod tests {
             ("https://login.example.co.uk", Some(1), true),
             ("https://www.example.co.uk", Some(1), false),
             ("https://login.example.co.uk:8443", Some(1), false),
+            ("login.example.co.uk", Some(1), true),
+            (" login.example.co.uk ", Some(1), true),
+            ("login.example.co.uk:443", Some(1), true),
+            ("login.example.co.uk:8443", Some(1), false),
+            ("http://login.example.co.uk", Some(1), false),
+            ("www.example.co.uk", Some(1), false),
             ("https://login.example.co.uk/signin", Some(2), true),
             ("https://login.example.co.uk/other", Some(2), false),
             (exact, Some(3), true),
