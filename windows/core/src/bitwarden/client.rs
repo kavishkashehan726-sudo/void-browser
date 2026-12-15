@@ -142,9 +142,11 @@ pub fn endpoints(server: &str) -> Result<(String, String), String> {
         _ => {
             let url = url::Url::parse(s).map_err(|_| "The server address is not a valid URL.")?;
             let host = url.host_str().unwrap_or_default();
-            let local = crate::address::is_local(host);
-            if url.scheme() != "https" && !(url.scheme() == "http" && local) {
-                return Err("Self-hosted servers need an https:// address.".into());
+            // Same rule as the transport: plain http only to this machine, so
+            // login hashes and tokens never cross a network unencrypted.
+            let loopback = crate::address::is_loopback(host);
+            if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+                return Err("Self-hosted servers need an https:// address. Plain http works only for a server on this computer.".into());
             }
             Ok((format!("{s}/identity"), format!("{s}/api")))
         }
@@ -781,6 +783,10 @@ mod tests {
         );
         assert!(endpoints("http://vault.example.com").is_err());
         assert!(endpoints("http://localhost:8222").is_ok());
+        assert!(endpoints("http://127.0.0.1:8222").is_ok());
+        assert!(endpoints("http://192.168.1.10:8222").is_err());
+        assert!(endpoints("http://vault.lan").is_err());
+        assert!(endpoints("https://vault.lan").is_ok());
         assert!(endpoints("not a url").is_err());
     }
 

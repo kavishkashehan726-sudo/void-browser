@@ -190,6 +190,21 @@ pub fn is_local(host: &str) -> bool {
     false
 }
 
+/// Hosts on this machine: `localhost` and the loopback addresses. The only
+/// places plain http may carry secrets, such as a self-hosted password server.
+pub fn is_loopback(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" {
+        return true;
+    }
+    let ip = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(&host);
+    ip.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// The https:// form of a plain http:// URL, for HTTPS-first. Local hosts and
 /// explicit ports are left alone because they rarely serve TLS on the same port.
 pub fn https_upgrade(raw: &str) -> Option<String> {
@@ -362,6 +377,29 @@ mod tests {
             "local.example.com",
         ] {
             assert!(!is_local(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn loopback_hosts() {
+        for h in [
+            "localhost",
+            "LOCALHOST.",
+            "127.0.0.1",
+            "127.8.9.10",
+            "[::1]",
+        ] {
+            assert!(is_loopback(h), "{h}");
+        }
+        for h in [
+            "printer.local",
+            "nas.lan",
+            "192.168.1.10",
+            "[fd00::1]",
+            "example.com",
+            "localhost.example.com",
+        ] {
+            assert!(!is_loopback(h), "{h}");
         }
     }
 

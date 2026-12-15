@@ -127,10 +127,6 @@ pub fn get_bytes(url: &str, max: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn local(host: &str) -> bool {
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
-}
-
 /// A single request with headers and an optional body. Plain http is allowed
 /// only for a server on this machine.
 pub fn request(
@@ -144,7 +140,7 @@ pub fn request(
     let host = u.host_str().ok_or("no host")?;
     let secure = match u.scheme() {
         "https" => true,
-        "http" if local(host) => false,
+        "http" if void_core::address::is_loopback(host) => false,
         _ => return Err("https only".into()),
     };
     let mut path = u.path().to_string();
