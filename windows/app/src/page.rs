@@ -253,6 +253,46 @@ pub fn navigate(app: &mut App, id: u32, url: &str) {
     app.select(id);
 }
 
+/// Starts a rewritten link click or typed address again at `url`. A link
+/// click keeps the Referer the page would have sent, worked out from the
+/// page the tab is on now.
+fn reload_as(app: &mut App, id: u32, url: &str, link: bool) {
+    let from = app.tab(id).map(|t| t.url.clone()).unwrap_or_default();
+    let referrer = link.then(|| address::referrer(&from, url)).flatten();
+    let env = app
+        .env
+        .as_ref()
+        .and_then(|e| e.cast::<ICoreWebView2Environment2>().ok());
+    let wv = app.tab(id).and_then(|t| t.wv.clone());
+    if let (Some(referrer), Some(env), Some(w2)) = (
+        referrer,
+        env,
+        wv.and_then(|w| w.cast::<ICoreWebView2_2>().ok()),
+    ) && !referrer.contains(['\r', '\n'])
+    {
+        let sent = unsafe {
+            env.CreateWebResourceRequest(
+                &web::hs(url),
+                w!("GET"),
+                None,
+                &web::hs(&format!("Referer: {referrer}")),
+            )
+            .and_then(|req| w2.NavigateWithWebResourceRequest(&req))
+        };
+        match sent {
+            Ok(()) => {
+                if let Some(tab) = app.tab_mut(id) {
+                    tab.url = url.to_string();
+                }
+                app::touch();
+                return;
+            }
+            Err(e) => log!("navigate with referrer failed: {e}"),
+        }
+    }
+    load(app, id, url);
+}
+
 /// Navigates without changing the selected tab, for rewrites of a
 /// navigation that is already under way in a background tab.
 fn load(app: &mut App, id: u32, url: &str) {
@@ -482,6 +522,17 @@ fn configure(
                 let host = host_of(&uri).unwrap_or_default();
                 let mut redirected = BOOL::default();
                 let _ = args.IsRedirected(&mut redirected);
+                let mut user = BOOL::default();
+                let _ = args.IsUserInitiated(&mut user);
+                // Rewriting means cancelling and navigating again, which
+                // would drop a form's POST body and a redirect's context, so
+                // only fresh navigations are rewritten: typed addresses and
+                // link clicks. Form posts carry a Content-Type header.
+                let form = args.RequestHeaders().is_ok_and(|h| {
+                    let mut has = BOOL::default();
+                    h.Contains(w!("Content-Type"), &mut has).is_ok() && has.as_bool()
+                });
+                let fresh = !back_forward && !redirected.as_bool() && !form;
                 // The upgraded https page sent us back to http on the same
                 // host: the site will not serve https, so stop upgrading it
                 // or the two redirects would loop forever.
@@ -496,10 +547,8 @@ fn configure(
                         log!("https redirected back to http, loading over http");
                         p.http_ok.insert(host.clone());
                     }
-                    let cleaned = (p.clean && !back_forward)
-                        .then(|| p.cleaner.clean(&uri))
-                        .flatten();
-                    let upgrade = (p.https_first && !back_forward && !p.http_ok.contains(&host))
+                    let cleaned = (p.clean && fresh).then(|| p.cleaner.clean(&uri)).flatten();
+                    let upgrade = (p.https_first && fresh && !p.http_ok.contains(&host))
                         .then(|| address::https_upgrade(&uri))
                         .flatten();
                     (cleaned, upgrade, p.gpc)
@@ -508,7 +557,7 @@ fn configure(
                     log!("cleaned tracking parameters");
                     args.SetCancel(true)?;
                     app::run(move |app| {
-                        load(app, id, &clean);
+                        reload_as(app, id, &clean, user.as_bool());
                         if app.active == Some(id) {
                             ui::toast(app, "Removed tracking parameters");
                         }
@@ -518,7 +567,7 @@ fn configure(
                 if let Some(https) = upgrade {
                     args.SetCancel(true)?;
                     n.borrow_mut().upgraded = Some((https.clone(), uri));
-                    app::run(move |app| load(app, id, &https));
+                    app::run(move |app| reload_as(app, id, &https, user.as_bool()));
                     return Ok(());
                 }
                 {

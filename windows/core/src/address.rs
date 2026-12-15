@@ -205,6 +205,28 @@ pub fn https_upgrade(raw: &str) -> Option<String> {
     Some(url.into())
 }
 
+/// The Referer a browser sends from `from` to `to` under the default
+/// `strict-origin-when-cross-origin` policy: the full address (without
+/// fragment or credentials) within one origin, only the origin across
+/// origins, and nothing from https to http. Used when Void restarts a
+/// navigation itself, so the site still sees where the visit came from.
+pub fn referrer(from: &str, to: &str) -> Option<String> {
+    let (Ok(mut from), Ok(to)) = (Url::parse(from), Url::parse(to)) else {
+        return None;
+    };
+    let web = |u: &Url| matches!(u.scheme(), "http" | "https");
+    if !web(&from) || !web(&to) || (from.scheme() == "https" && to.scheme() == "http") {
+        return None;
+    }
+    if from.origin() != to.origin() {
+        return Some(format!("{}/", from.origin().ascii_serialization()));
+    }
+    from.set_fragment(None);
+    let _ = from.set_username("");
+    let _ = from.set_password(None);
+    Some(from.into())
+}
+
 /// Splits a URL for display: (dim prefix, bright registrable domain, dim rest).
 pub fn display_parts(raw: &str) -> (String, String, String) {
     let Ok(url) = Url::parse(raw) else {
@@ -340,6 +362,34 @@ mod tests {
         );
         assert_eq!(Engine::from_id("google"), Engine::Google);
         assert_eq!(Engine::from_id("nope"), Engine::Google);
+    }
+
+    #[test]
+    fn referrers() {
+        let cases = [
+            (
+                "https://a.com/p?q=1#frag",
+                "https://a.com/next",
+                Some("https://a.com/p?q=1"),
+            ),
+            (
+                "https://u:pw@a.com/p",
+                "https://a.com/x",
+                Some("https://a.com/p"),
+            ),
+            (
+                "https://a.com/p?q=1",
+                "https://b.com/",
+                Some("https://a.com/"),
+            ),
+            ("http://a.com/p", "https://a.com/p", Some("http://a.com/")),
+            ("https://a.com/p", "http://b.com/", None),
+            ("void://settings", "https://a.com/", None),
+            ("https://a.com/", "file:///c:/x", None),
+        ];
+        for (from, to, want) in cases {
+            assert_eq!(referrer(from, to).as_deref(), want, "{from} -> {to}");
+        }
     }
 
     #[test]
