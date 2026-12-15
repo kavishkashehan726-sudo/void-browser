@@ -466,10 +466,10 @@ fn configure(
                 let Some(args) = args else { return Ok(()) };
                 let uri = web::take(|p| args.Uri(p));
                 if uri.starts_with("void://") {
+                    // Internal pages open only from the address bar and the
+                    // shell UI (see `navigate`), never from page content.
+                    log!("blocked a page navigation to an internal address");
                     args.SetCancel(true)?;
-                    app::run(move |app| {
-                        app.internal(&uri);
-                    });
                     return Ok(());
                 }
                 let mut back_forward = false;

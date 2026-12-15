@@ -885,7 +885,9 @@ pub fn main() -> i32 {
                 app.env = Some(env);
                 ui::create(app);
                 for (i, url) in first.iter().enumerate() {
-                    app.open(url, i == first.len() - 1, false);
+                    if !app.internal(url) {
+                        app.open(url, i == first.len() - 1, false);
+                    }
                 }
                 if let Some(id) = app.active
                     && app.tab(id).is_some_and(|t| t.ctl.is_none())

@@ -437,7 +437,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let cds = &*(lparam.0 as *const COPYDATASTRUCT);
                 let url = instance::read_copydata(cds);
                 app::run(move |app| {
-                    if let Some(url) = url.filter(|u| !u.is_empty()) {
+                    if let Some(url) = url.filter(|u| !u.is_empty())
+                        && !app.internal(&url)
+                    {
                         app.open(&url, true, false);
                     }
                     instance::bring_to_front(app.hwnd);
