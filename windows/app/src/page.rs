@@ -191,8 +191,8 @@ fn attach(app: &mut App, id: u32, res: Result<ICoreWebView2Controller>) {
             return;
         }
     };
-    let net = tab.net.clone();
-    if let Err(e) = configure(&env, &ctl, &wv, id, net) {
+    let (net, private) = (tab.net.clone(), tab.private);
+    if let Err(e) = configure(&env, &ctl, &wv, id, private, net) {
         log!("configure tab {id} failed: {e}");
     }
     let gpc = app.settings.gpc;
@@ -437,6 +437,7 @@ fn configure(
     ctl: &ICoreWebView2Controller,
     wv: &ICoreWebView2,
     id: u32,
+    private: bool,
     net: Rc<RefCell<Net>>,
 ) -> Result<()> {
     unsafe {
@@ -796,7 +797,7 @@ fn configure(
                             if bytes.is_empty() {
                                 return Ok(());
                             }
-                            let hash = favicon_store(bytes);
+                            let hash = favicon_store(bytes, !private);
                             app::run(move |app| {
                                 if let Some(t) = app.tab_mut(id) {
                                     t.fav = Some(hash);
@@ -877,13 +878,14 @@ fn filter(
 }
 
 /// Favicons are stored once per content hash and served to the UI as
-/// `void://ui/fav/<hash>`.
-fn favicon_store(bytes: Vec<u8>) -> String {
+/// `void://ui/fav/<hash>`. Private tabs keep theirs in memory only, so no
+/// trace of the sites they visit is left on disk.
+fn favicon_store(bytes: Vec<u8>, to_disk: bool) -> String {
     let digest = Sha256::digest(&bytes);
     let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     let dir = paths::favicons();
     let file = dir.join(format!("{hash}.png"));
-    if !file.exists() {
+    if to_disk && !file.exists() {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(&file, &bytes);
     }
