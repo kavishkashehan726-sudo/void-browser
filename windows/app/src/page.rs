@@ -312,7 +312,9 @@ fn live_cap() -> usize {
 }
 
 /// Live -> Suspended -> Slept for hidden tabs. Tabs playing audio or holding a
-/// pending popup are left alone.
+/// pending popup are left alone. Private tabs are only ever suspended: closing
+/// the last InPrivate view wipes the private session, so sleeping one would
+/// bring it back signed out.
 pub fn lifecycle(app: &mut App, pressure: bool) {
     let now = Instant::now();
     let suspend = Duration::from_secs(app.settings.suspend_minutes.max(1) * 60);
@@ -324,10 +326,10 @@ pub fn lifecycle(app: &mut App, pressure: bool) {
             continue;
         }
         let idle = now.duration_since(tab.last_active);
-        if pressure || idle >= sleep_after {
+        if !tab.private && (pressure || idle >= sleep_after) {
             sleep(tab);
             changed = true;
-        } else if idle >= suspend
+        } else if (pressure || idle >= suspend)
             && tab.life == Life::Live
             && let Ok(w3) = tab
                 .wv
@@ -351,7 +353,11 @@ pub fn lifecycle(app: &mut App, pressure: bool) {
             .iter()
             .enumerate()
             .filter(|(_, t)| {
-                t.ctl.is_some() && Some(t.id) != active && !t.audio && t.popup.is_none()
+                t.ctl.is_some()
+                    && Some(t.id) != active
+                    && !t.audio
+                    && !t.private
+                    && t.popup.is_none()
             })
             .map(|(i, _)| i)
             .collect();
