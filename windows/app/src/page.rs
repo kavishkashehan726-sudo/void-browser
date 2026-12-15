@@ -11,7 +11,7 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
-    INFINITE, RegisterWaitForSingleObject, WT_EXECUTEONLYONCE,
+    INFINITE, RegisterWaitForSingleObject, UnregisterWait, WT_EXECUTEONLYONCE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer};
 use windows::core::{BOOL, Interface, Result, w};
@@ -382,6 +382,9 @@ unsafe extern "system" fn on_low_memory(ctx: *mut core::ffi::c_void, _timed_out:
 pub fn watch_memory(hwnd: HWND) {
     thread_local! {
         static NOTE: std::cell::Cell<Option<HANDLE>> = const { std::cell::Cell::new(None) };
+        /// The current registration. A one-shot wait still holds its handle
+        /// after it fires, until it is unregistered.
+        static WAIT: std::cell::Cell<Option<HANDLE>> = const { std::cell::Cell::new(None) };
     }
     let handle = NOTE.with(|n| {
         if n.get().is_none() {
@@ -390,16 +393,26 @@ pub fn watch_memory(hwnd: HWND) {
         n.get()
     });
     let Some(handle) = handle else { return };
+    if let Some(old) = WAIT.with(|w| w.take()) {
+        unsafe {
+            // Fails with ERROR_IO_PENDING only while the callback still runs,
+            // and the registration is released either way.
+            let _ = UnregisterWait(old);
+        }
+    }
     let mut wait = HANDLE::default();
-    unsafe {
-        let _ = RegisterWaitForSingleObject(
+    let ok = unsafe {
+        RegisterWaitForSingleObject(
             &mut wait,
             handle,
             Some(on_low_memory),
             Some(hwnd.0),
             INFINITE,
             WT_EXECUTEONLYONCE,
-        );
+        )
+    };
+    if ok.is_ok() {
+        WAIT.with(|w| w.set(Some(wait)));
     }
 }
 
