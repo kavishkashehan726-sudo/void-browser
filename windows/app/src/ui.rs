@@ -217,6 +217,21 @@ pub fn toast(app: &App, text: &str) {
     send(app, json!({ "t": "toast", "text": text }));
 }
 
+/// Tells the user a popup was blocked. Offers to open it in a new tab when
+/// that is safe: an https address from a normal tab. A private tab's popup is
+/// never offered, because the UI opens tabs as normal ones.
+pub fn popup_blocked(app: &App, uri: &str, private: bool) {
+    let host = url::Url::parse(uri)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string));
+    let text = match &host {
+        Some(h) => format!("Blocked a popup to {h}"),
+        None => "Blocked a popup".to_string(),
+    };
+    let open = (!private && uri.starts_with("https://")).then_some(uri);
+    send(app, json!({ "t": "toast", "text": text, "open": open }));
+}
+
 fn tab_json(t: &page::Tab, active: Option<u32>) -> Value {
     let net = t.net.borrow();
     json!({

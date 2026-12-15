@@ -989,9 +989,11 @@ if (host) {
         if (t) t.scroll = m.r;
         break;
       }
-      case 'toast':
-        toast(m.text, [], Math.max(3000, m.text.length * 45));
+      case 'toast': {
+        const actions = m.open ? [{ label: 'Open', run: () => send({ t: 'open', url: m.open }) }] : [];
+        toast(m.text, actions, Math.max(m.open ? 6000 : 3000, m.text.length * 45));
         break;
+      }
       case 'pw':
         onPw(m);
         break;

@@ -671,6 +671,21 @@ fn configure(
                 let uri = web::take(|p| args.Uri(p));
                 let mut user = BOOL::default();
                 let _ = args.IsUserInitiated(&mut user);
+                if !user.as_bool() {
+                    // Popup blocker: handled without a new window, so the
+                    // page's window.open gets null and no tab is made.
+                    args.SetHandled(true)?;
+                    log!("blocked a popup without a user gesture");
+                    app::run(move |app| {
+                        let Some(private) = app.tab(id).map(|t| t.private) else {
+                            return;
+                        };
+                        if app.active == Some(id) {
+                            ui::popup_blocked(app, &uri, private);
+                        }
+                    });
+                    return Ok(());
+                }
                 let deferral = args.GetDeferral()?;
                 app::run(move |app| {
                     let private = app.tab(id).is_some_and(|t| t.private);
@@ -685,11 +700,7 @@ fn configure(
                         .position(|t| t.id == id)
                         .map_or(app.tabs.len(), |i| i + 1);
                     app.tabs.insert(at, tab);
-                    if user.as_bool() {
-                        app.select(new_id);
-                    } else {
-                        wake(app, new_id);
-                    }
+                    app.select(new_id);
                     app::touch();
                 });
                 Ok(())
