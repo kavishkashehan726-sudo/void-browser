@@ -267,6 +267,21 @@ fn load(app: &mut App, id: u32, url: &str) {
     app::touch();
 }
 
+/// Leaves page fullscreen: the window first, then the page's own state, so
+/// the page does not stay in its fullscreen layout once it is shown again.
+pub fn exit_fullscreen(app: &mut App, id: u32) {
+    if app.fullscreen.is_some() {
+        window::fullscreen(app, false);
+    }
+    if let Some(wv) = app.tab(id).and_then(|t| t.wv.clone()) {
+        web::cdp(
+            &wv,
+            "Runtime.evaluate",
+            r#"{"expression":"document.fullscreenElement&&document.exitFullscreen()"}"#,
+        );
+    }
+}
+
 pub fn dispose(tab: Tab) {
     if let Some((_, deferral)) = tab.popup {
         unsafe {
@@ -710,7 +725,13 @@ fn configure(
                 let Some(wv) = wv else { return Ok(()) };
                 let mut full = BOOL::default();
                 let _ = wv.ContainsFullScreenElement(&mut full);
-                app::run(move |app| window::fullscreen(app, full.as_bool()));
+                app::run(move |app| {
+                    // Only the tab on screen drives the window. Switching or
+                    // closing tabs ends fullscreen (see `App::select`).
+                    if app.active == Some(id) {
+                        window::fullscreen(app, full.as_bool());
+                    }
+                });
                 Ok(())
             })),
             &mut token,

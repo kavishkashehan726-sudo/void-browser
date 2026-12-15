@@ -26,6 +26,7 @@ pub const CLASS: PCWSTR = w!("VoidBrowserWindow");
 const PAGES_CLASS: PCWSTR = w!("VoidPages");
 const BG: COLORREF = COLORREF(0x000F0B0A);
 const TIMER_SMOKE_DEADLINE: usize = 7;
+const TIMER_FULLSCREEN_HINT: usize = 9;
 
 pub fn scale(hwnd: HWND) -> f64 {
     let dpi = unsafe { GetDpiForWindow(hwnd) };
@@ -298,6 +299,78 @@ pub fn control(app: &mut App, op: &str, edge: Option<&str>) {
     }
 }
 
+thread_local! {
+    static HINT: std::cell::Cell<Option<(HWND, HFONT)>> = const { std::cell::Cell::new(None) };
+}
+
+/// A small "Press Esc" note at the top of the screen for a few seconds after
+/// a page goes fullscreen. The page covers the whole window then, so the
+/// note is its own topmost window that never takes focus.
+fn show_fullscreen_hint(owner: HWND, monitor: RECT) {
+    hide_fullscreen_hint(owner);
+    // SS_CENTER | SS_CENTERIMAGE: text centred both ways.
+    const CENTERED: WINDOW_STYLE = WINDOW_STYLE(0x1 | 0x200);
+    let s = scale(owner);
+    let (w, h) = ((340.0 * s) as i32, (44.0 * s) as i32);
+    let x = monitor.left + (monitor.right - monitor.left - w) / 2;
+    let y = monitor.top + (24.0 * s) as i32;
+    unsafe {
+        let instance = GetModuleHandleW(None).unwrap_or_default();
+        let Ok(hint) = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            w!("STATIC"),
+            w!("Press Esc to exit full screen"),
+            WS_POPUP | CENTERED,
+            x,
+            y,
+            w,
+            h,
+            Some(owner),
+            None,
+            Some(instance.into()),
+            None,
+        ) else {
+            return;
+        };
+        let font = CreateFontW(
+            -((15.0 * s) as i32),
+            0,
+            0,
+            0,
+            FW_NORMAL.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        );
+        SendMessageW(
+            hint,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(0)),
+        );
+        let _ = SetLayeredWindowAttributes(hint, COLORREF(0), 235, LWA_ALPHA);
+        let _ = ShowWindow(hint, SW_SHOWNOACTIVATE);
+        HINT.with(|c| c.set(Some((hint, font))));
+        SetTimer(Some(owner), TIMER_FULLSCREEN_HINT, 3_000, None);
+    }
+}
+
+fn hide_fullscreen_hint(owner: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(owner), TIMER_FULLSCREEN_HINT);
+        if let Some((hint, font)) = HINT.with(|c| c.take()) {
+            let _ = DestroyWindow(hint);
+            let _ = DeleteObject(font.into());
+        }
+    }
+}
+
 /// Page-requested fullscreen (video players). Saves placement and style and
 /// covers the monitor with the page alone.
 pub fn fullscreen(app: &mut App, on: bool) {
@@ -331,7 +404,9 @@ pub fn fullscreen(app: &mut App, on: bool) {
                 r.bottom - r.top,
                 SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
             );
+            show_fullscreen_hint(hwnd, r);
         } else if !on && let Some((wp, style)) = app.fullscreen.take() {
+            hide_fullscreen_hint(hwnd);
             SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
             let _ = SetWindowPlacement(hwnd, &wp);
             let _ = SetWindowPos(
@@ -444,11 +519,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 });
                 LRESULT(1)
             }
+            WM_CTLCOLORSTATIC
+                if HINT
+                    .with(|c| c.get())
+                    .is_some_and(|(h, _)| h.0 == lparam.0 as _) =>
+            {
+                // White on black for the fullscreen hint.
+                let dc = HDC(wparam.0 as _);
+                SetTextColor(dc, COLORREF(0x00FFFFFF));
+                SetBkColor(dc, COLORREF(0));
+                LRESULT(GetStockObject(BLACK_BRUSH).0 as isize)
+            }
             WM_TIMER => {
                 let id = wparam.0;
                 if id == TIMER_SMOKE_DEADLINE {
                     log!("smoke deadline hit");
                     PostQuitMessage(2);
+                } else if id == TIMER_FULLSCREEN_HINT {
+                    hide_fullscreen_hint(hwnd);
                 } else if id == page::TIMER_REARM {
                     let _ = KillTimer(Some(hwnd), id);
                     page::watch_memory(hwnd);

@@ -476,6 +476,11 @@ impl App {
             touch();
             return;
         }
+        if let Some(prev) = self.active
+            && self.fullscreen.is_some()
+        {
+            page::exit_fullscreen(self, prev);
+        }
         if let Some(prev) = self.active.and_then(|p| self.tab_mut(p)) {
             prev.last_active = Instant::now();
             if let Some(ctl) = &prev.ctl {
@@ -499,6 +504,9 @@ impl App {
         let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        if self.active == Some(id) && self.fullscreen.is_some() {
+            window::fullscreen(self, false);
+        }
         let tab = self.tabs.remove(i);
         self.pw.forget_tab(id);
         if !tab.private && !tab.url.is_empty() {
