@@ -26,6 +26,28 @@ use crate::{passwords, paths, scheme, ui, web, window};
 
 pub const TIMER_REARM: usize = 6;
 
+/// Allows a few automatic recoveries close together, then gives up, so a
+/// page or process that keeps failing does not reload in a loop.
+#[derive(Default)]
+pub struct Retry {
+    times: Vec<Instant>,
+}
+
+impl Retry {
+    const MAX: usize = 3;
+    const WINDOW: Duration = Duration::from_secs(60);
+
+    pub fn allow(&mut self) -> bool {
+        let now = Instant::now();
+        self.times.retain(|t| now.duration_since(*t) < Self::WINDOW);
+        if self.times.len() >= Self::MAX {
+            return false;
+        }
+        self.times.push(now);
+        true
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Life {
     Cold,
@@ -277,6 +299,76 @@ pub fn dispose(tab: Tab) {
         unsafe {
             let _ = ctl.Close();
         }
+    }
+}
+
+/// The WebView2 browser process is gone, and with it every view. Drops them
+/// all, starts a new environment and brings the interface and the active tab
+/// back. Other tabs come back cold and load when they are selected. Called
+/// once per failed view, so only the first call does the work.
+pub fn recover(app: &mut App) {
+    thread_local! {
+        static RESTARTS: RefCell<Retry> = RefCell::new(Retry::default());
+    }
+    if app.env.is_none() {
+        return;
+    }
+    app.env = None;
+    log!("browser process exited, recovering");
+    if app.fullscreen.is_some() {
+        window::fullscreen(app, false);
+    }
+    for tab in app.tabs.iter_mut() {
+        if let Some((_, deferral)) = tab.popup.take() {
+            unsafe {
+                let _ = deferral.Complete();
+            }
+        }
+        if let Some(ctl) = tab.ctl.take() {
+            unsafe {
+                let _ = ctl.Close();
+            }
+        }
+        tab.wv = None;
+        tab.creating = false;
+        tab.loading = false;
+        tab.audio = false;
+        tab.life = Life::Cold;
+    }
+    if let Some(ui) = app.ui.take() {
+        ui.close();
+    }
+    app.ui_ready = false;
+    app.frozen = false;
+    app.sync_pages_visible();
+    if !RESTARTS.with(|r| r.borrow_mut().allow()) {
+        window::fatal("The web engine keeps stopping. Void will close.");
+        return;
+    }
+    let started = web::create_environment(|res| {
+        app::run(move |app| match res {
+            Ok(env) => {
+                log!("environment recreated");
+                app.env = Some(env);
+                ui::create(app);
+                if let Some(id) = app.active {
+                    wake(app, id);
+                }
+                app::touch();
+            }
+            Err(e) => {
+                log!("environment restart failed: {e}");
+                window::fatal(&format!(
+                    "The WebView2 runtime stopped and could not restart.\n\n{e}"
+                ));
+            }
+        })
+    });
+    if let Err(e) = started {
+        log!("environment restart call failed: {e}");
+        window::fatal(&format!(
+            "The WebView2 runtime stopped and could not restart.\n\n{e}"
+        ));
     }
 }
 
@@ -716,17 +808,24 @@ fn configure(
             &mut token,
         )?;
 
+        let reloads = RefCell::new(Retry::default());
         wv.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |wv, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                 args.ProcessFailedKind(&mut kind)?;
                 log!("tab {id} process failed: {}", kind.0);
-                if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                    app::run(recover);
+                } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
                     || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE)
                     && let Some(wv) = wv
                 {
-                    let _ = wv.Reload();
+                    if reloads.borrow_mut().allow() {
+                        let _ = wv.Reload();
+                    } else {
+                        log!("tab {id} keeps failing, not reloading again");
+                    }
                 }
                 Ok(())
             })),

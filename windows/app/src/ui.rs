@@ -189,11 +189,31 @@ fn configure(
             &mut token,
         )?;
 
+        let reloads = std::cell::RefCell::new(page::Retry::default());
         wv.add_ProcessFailed(
-            &ProcessFailedEventHandler::create(Box::new(|wv, _| {
-                log!("ui process failed, reloading");
-                if let Some(wv) = wv {
-                    let _ = wv.Reload();
+            &ProcessFailedEventHandler::create(Box::new(move |wv, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = &args {
+                    let _ = args.ProcessFailedKind(&mut kind);
+                }
+                log!("ui process failed: {}", kind.0);
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                    app::run(page::recover);
+                    return Ok(());
+                }
+                // Only a failure of the interface's own renderer needs a
+                // reload; the engine restarts its GPU and utility processes.
+                let renderer = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                    || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE;
+                if renderer && let Some(wv) = wv {
+                    if reloads.borrow_mut().allow() {
+                        let _ = wv.Reload();
+                    } else {
+                        log!("ui keeps failing, not reloading again");
+                        app::run(|_| {
+                            window::fatal("The interface keeps failing. Void will close.")
+                        });
+                    }
                 }
                 Ok(())
             })),
