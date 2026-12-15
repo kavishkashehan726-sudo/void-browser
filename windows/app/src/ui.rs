@@ -459,6 +459,16 @@ fn set(app: &mut App, key: &str, v: &Value) {
     app.save_settings();
 }
 
+/// Where a dragged tab may land, given the tab list without it: pinned tabs
+/// in `0..=pinned`, the rest in `pinned..=len`.
+fn clamp_to_group(to: usize, is_pinned: bool, pinned: usize, len: usize) -> usize {
+    if is_pinned {
+        to.min(pinned)
+    } else {
+        to.clamp(pinned, len)
+    }
+}
+
 fn on_message(app: &mut App, v: Value) {
     let t = v["t"].as_str().unwrap_or_default();
     match t {
@@ -536,7 +546,10 @@ fn on_message(app: &mut App, v: Value) {
             };
             if let Some(from) = app.tabs.iter().position(|t| t.id == id) {
                 let tab = app.tabs.remove(from);
-                let to = (to as usize).min(app.tabs.len());
+                // Pinned tabs stay together at the top: a tab may only move
+                // within its own group.
+                let pinned = app.tabs.iter().filter(|t| t.pinned).count();
+                let to = clamp_to_group(to as usize, tab.pinned, pinned, app.tabs.len());
                 app.tabs.insert(to, tab);
                 app.session_changed();
                 app::touch();
@@ -789,5 +802,20 @@ fn fail(app: &mut App, code: i32) {
         && s.code == 0
     {
         s.code = code;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_to_group;
+
+    #[test]
+    fn drag_stays_in_group() {
+        // Two pinned tabs and three others, the dragged one removed.
+        assert_eq!(clamp_to_group(0, false, 2, 4), 2);
+        assert_eq!(clamp_to_group(3, false, 2, 4), 3);
+        assert_eq!(clamp_to_group(9, false, 2, 4), 4);
+        assert_eq!(clamp_to_group(4, true, 1, 4), 1);
+        assert_eq!(clamp_to_group(0, true, 1, 4), 0);
     }
 }
